@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "LaunchpadApp",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("26.0")],
     products: [
         .library(name: "LaunchpadCore", targets: ["LaunchpadCore"]),
         .executable(name: "LaunchpadApp", targets: ["LaunchpadApp"])

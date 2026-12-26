@@ -35,7 +35,7 @@ final class LaunchpadAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         panel.isOpaque = false
         panel.hasShadow = false
         panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
+        panel.hidesOnDeactivate = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.worksWhenModal = true
         panel.delegate = self
@@ -159,6 +159,27 @@ private struct LaunchpadView: View {
                     .frame(width: 360, height: 40)
                     .background(.white.opacity(0.08), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.13), lineWidth: 1))
+
+                    Button(action: store.refreshApplications) {
+                        Group {
+                            if store.isScanning {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white.opacity(0.82))
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.82))
+                            }
+                        }
+                        .frame(width: 40, height: 40)
+                        .background(.white.opacity(0.08), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.13), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isScanning)
+                    .help(store.isScanning ? "正在刷新应用..." : "刷新应用")
+                    .accessibilityLabel(store.isScanning ? "正在刷新应用" : "刷新应用")
 
                     if isShowingHiddenApps || (currentFolderPath == nil && currentManualGroupID == nil) {
                         Button {
@@ -551,7 +572,7 @@ private struct AppTile: View {
                         .focused($groupNameFocused)
                         .onSubmit(saveGroupName)
                         .onExitCommand(perform: cancelGroupNameEdit)
-                        .onChange(of: groupNameFocused) { focused in
+                        .onChange(of: groupNameFocused) { _, focused in
                             if !focused && isEditingGroupName {
                                 saveGroupName()
                             }

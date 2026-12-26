@@ -19,11 +19,12 @@ When Launchpad starts, the search field receives focus automatically. Click an a
 Drag icons to reorder them. Drop an app onto another app or folder to create or expand a manual group. Double-click a manual group name to edit it, or use the context menu and choose **Rename Folder**. To remove an app from a group, drag it to the **Remove from Folder** area.
 
 Search filters the current page by app name or path. On the root page, press Return to launch the first matching app.
+Click the refresh icon beside the search field to rescan installed apps.
 Right-click an app and choose **Hide App** to remove it from the launcher. Open **Hidden Apps** in the top-right corner to restore it.
 
 ## Requirements
 
-- macOS 13 or later
+- macOS 26 or later
 - Swift 5.9 or later and the Xcode Command Line Tools
 
 ## Development and Checks
@@ -51,12 +52,12 @@ Run the packaging script:
 ./scripts/build-macos.sh
 ```
 
-The script builds the app in Release configuration and creates these distributable files in `dist/`:
+The script builds the app in Release configuration for `x86_64-apple-macosx26.0`, verifies the executable architecture, and creates these distributable files in `dist/`:
 
 - `LaunchpadApp.app`: the macOS application bundle.
 - `LaunchpadApp-mac-x64.zip`: a ZIP archive containing the application bundle.
 
-The repository includes the prebuilt app bundle and ZIP archive. The committed build targets Intel x86_64 Macs, requires macOS 13 or later, and has app version 1.0.0 (build 1). It is not code-signed or notarized, so macOS may display a security warning when you first open it.
+The repository includes the prebuilt app bundle and ZIP archive. The build targets Intel x86_64 Macs and also runs on Apple Silicon through Rosetta 2. It requires macOS 26 or later and has app version 1.0.0 (build 1). It is not code-signed or notarized, so macOS may display a security warning when you first open it.
 
 To open the app bundle built on your machine:
 
