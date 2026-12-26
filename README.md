@@ -7,6 +7,7 @@ Launchpad is a native macOS app launcher built with SwiftUI and AppKit. It displ
 - Scans `/Applications`, `/System/Applications`, and the current user's `~/Applications` directory.
 - Automatically groups apps by their containing directory; directories with multiple apps appear as folders.
 - Searches app names and paths. Press Return on the root page to launch the first matching app.
+- Hide individual apps from their context menu and restore them from the hidden apps page.
 - Drag icons to reorder apps or drop them onto other apps and folders to create or expand groups.
 - Open folders to browse their apps. Rename manual groups or remove apps from them by dragging apps out.
 - Saves app ordering and manual groups automatically so they are restored on the next launch.
@@ -18,6 +19,7 @@ When Launchpad starts, the search field receives focus automatically. Click an a
 Drag icons to reorder them. Drop an app onto another app or folder to create or expand a manual group. Double-click a manual group name to edit it, or use the context menu and choose **Rename Folder**. To remove an app from a group, drag it to the **Remove from Folder** area.
 
 Search filters the current page by app name or path. On the root page, press Return to launch the first matching app.
+Right-click an app and choose **Hide App** to remove it from the launcher. Open **Hidden Apps** in the top-right corner to restore it.
 
 ## Requirements
 
@@ -86,5 +88,6 @@ Launchpad stores data in:
 - `app-order.json`: App ordering on the root page and in automatic folders.
 - `app-groups.json`: Manual group names, parent directories, and app paths.
 - `apps-cache.json`: Cached list of installed apps for faster startup.
+- `hidden-apps.json`: Paths of apps hidden from the launcher.
 
 Launchpad scans installed apps but does not move or modify them.

@@ -2,6 +2,12 @@ import AppKit
 import Combine
 import Foundation
 
+private let launchpadBundleIdentifier = Bundle.main.bundleIdentifier ?? "com.wodehaiyu.launchpadapp"
+
+private func isLaunchpadBundle(_ bundle: Bundle?) -> Bool {
+    bundle?.bundleIdentifier == launchpadBundleIdentifier
+}
+
 public struct InstalledApp: Identifiable, Codable, Hashable, Sendable {
     public let name: String
     public let path: String
@@ -225,6 +231,14 @@ public enum LaunchpadLogic {
         }
     }
 
+    public static func visibleApps(from apps: [InstalledApp], hiddenPaths: Set<String>) -> [InstalledApp] {
+        apps.filter { !hiddenPaths.contains($0.path) }
+    }
+
+    public static func hiddenApps(from apps: [InstalledApp], hiddenPaths: Set<String>) -> [InstalledApp] {
+        apps.filter { hiddenPaths.contains($0.path) }
+    }
+
     public static func ordered(_ entries: [AppEntry], paths: [String]) -> [AppEntry] {
         var positions: [String: Int] = [:]
         for (index, path) in paths.enumerated() where positions[path] == nil {
@@ -359,6 +373,7 @@ public final class LaunchpadStore: ObservableObject {
     @Published public private(set) var isScanning = true
     @Published public private(set) var groups: [ManualGroup] = []
     @Published public private(set) var appOrders: [String: [String]] = [:]
+    @Published public private(set) var hiddenAppPaths: Set<String> = []
     @Published public var errorMessage: String?
     @Published public var draggedPath: String?
     public var dismissAction: (() -> Void)?
@@ -368,6 +383,7 @@ public final class LaunchpadStore: ObservableObject {
     private let groupsURL: URL
     private let ordersURL: URL
     private let appsCacheURL: URL
+    private let hiddenAppsURL: URL
     private var iconCache: [String: NSImage] = [:]
     private var scanTask: Task<Void, Never>?
 
@@ -378,9 +394,18 @@ public final class LaunchpadStore: ObservableObject {
         groupsURL = supportDirectory.appendingPathComponent("app-groups.json")
         ordersURL = supportDirectory.appendingPathComponent("app-order.json")
         appsCacheURL = supportDirectory.appendingPathComponent("apps-cache.json")
+        hiddenAppsURL = supportDirectory.appendingPathComponent("hidden-apps.json")
         groups = (try? JSONDecoder().decode([ManualGroup].self, from: Data(contentsOf: groupsURL))) ?? []
         appOrders = (try? JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: ordersURL))) ?? [:]
         apps = (try? JSONDecoder().decode([InstalledApp].self, from: Data(contentsOf: appsCacheURL))) ?? []
+        apps.removeAll { isLaunchpadBundle(Bundle(url: URL(fileURLWithPath: $0.path))) }
+        if fileManager.fileExists(atPath: hiddenAppsURL.path) {
+            do {
+                hiddenAppPaths = try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: hiddenAppsURL))
+            } catch {
+                errorMessage = "读取隐藏应用设置失败：\(error.localizedDescription)"
+            }
+        }
         refreshApplications()
     }
 
@@ -410,14 +435,15 @@ public final class LaunchpadStore: ObservableObject {
     }
 
     public func entries(in context: String?, manualGroupID: String? = nil, query: String = "") -> [AppEntry] {
+        let visibleApps = LaunchpadLogic.visibleApps(from: apps, hiddenPaths: hiddenAppPaths)
         let scopedApps: [InstalledApp]
         if let manualGroupID,
            let group = groups.first(where: { $0.id == manualGroupID }) {
-            scopedApps = group.appPaths.compactMap { path in apps.first { $0.path == path } }
+            scopedApps = group.appPaths.compactMap { path in visibleApps.first { $0.path == path } }
         } else if let context {
-            scopedApps = apps.filter { LaunchpadLogic.parentDirectory(for: $0.path) == context }
+            scopedApps = visibleApps.filter { LaunchpadLogic.parentDirectory(for: $0.path) == context }
         } else {
-            scopedApps = apps
+            scopedApps = visibleApps
         }
 
         let baseEntries = context == nil && manualGroupID == nil
@@ -428,7 +454,7 @@ public final class LaunchpadStore: ObservableObject {
             ? LaunchpadLogic.applyingManualGroups(
                 to: baseEntries,
                 groups: groups,
-                apps: apps,
+                apps: visibleApps,
                 context: context
             )
             : baseEntries
@@ -438,12 +464,46 @@ public final class LaunchpadStore: ObservableObject {
         return LaunchpadLogic.ordered(LaunchpadLogic.filtered(entries, query: query), paths: order)
     }
 
+    public var hiddenAppCount: Int {
+        LaunchpadLogic.hiddenApps(from: apps, hiddenPaths: hiddenAppPaths).count
+    }
+
+    public func hiddenEntries(query: String = "") -> [AppEntry] {
+        let entries = LaunchpadLogic.hiddenApps(from: apps, hiddenPaths: hiddenAppPaths)
+            .map(AppEntry.application)
+        return LaunchpadLogic.filtered(entries, query: query)
+    }
+
+    public func isAppHidden(_ app: InstalledApp) -> Bool {
+        hiddenAppPaths.contains(app.path)
+    }
+
+    public func setAppHidden(_ app: InstalledApp, hidden: Bool) {
+        var updatedPaths = hiddenAppPaths
+        if hidden {
+            updatedPaths.insert(app.path)
+        } else {
+            updatedPaths.remove(app.path)
+        }
+        guard updatedPaths != hiddenAppPaths else { return }
+
+        do {
+            try persist(updatedPaths, to: hiddenAppsURL)
+            hiddenAppPaths = updatedPaths
+        } catch {
+            errorMessage = "保存隐藏应用设置失败：\(error.localizedDescription)"
+        }
+    }
+
     public func children(of entry: AppEntry) -> [InstalledApp] {
         if let groupID = entry.manualGroupID,
            let group = groups.first(where: { $0.id == groupID }) {
-            return group.appPaths.compactMap { path in apps.first { $0.path == path } }
+            return group.appPaths.compactMap { path in
+                guard !hiddenAppPaths.contains(path) else { return nil }
+                return apps.first { $0.path == path }
+            }
         }
-        return entry.children
+        return LaunchpadLogic.visibleApps(from: entry.children, hiddenPaths: hiddenAppPaths)
     }
 
     public func open(_ app: InstalledApp) {
@@ -591,6 +651,7 @@ public final class LaunchpadStore: ObservableObject {
             for case let url as URL in enumerator {
                 guard url.pathExtension == "app" else { continue }
                 let bundle = Bundle(url: url)
+                guard !isLaunchpadBundle(bundle) else { continue }
                 let localizedInfo = bundle?.localizedInfoDictionary ?? [:]
                 let info = bundle?.infoDictionary ?? [:]
                 let name = localizedInfo["CFBundleDisplayName"] as? String

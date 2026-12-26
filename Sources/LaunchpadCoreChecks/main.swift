@@ -26,6 +26,7 @@ enum LaunchpadLogicChecks {
         checkLegacyGroupPersistence()
         checkNestedManualGroups()
         checkSearchAndOrder()
+        checkHiddenApps()
         print("All native logic checks passed.")
     }
 
@@ -243,6 +244,20 @@ enum LaunchpadLogicChecks {
         precondition(LaunchpadLogic.filtered(entries, query: "two").map(\.name) == ["Tools"])
         let sorted = LaunchpadLogic.ordered(entries, paths: [apps[0].path])
         precondition(sorted.first?.path == apps[0].path)
+    }
+
+    private static func checkHiddenApps() {
+        let hiddenPaths: Set<String> = [apps[2].path, apps[4].path]
+        let visibleApps = LaunchpadLogic.visibleApps(from: apps, hiddenPaths: hiddenPaths)
+        let hiddenApps = LaunchpadLogic.hiddenApps(from: apps, hiddenPaths: hiddenPaths)
+
+        precondition(hiddenApps.map(\.path) == [apps[2].path, apps[4].path])
+        precondition(!visibleApps.contains { hiddenPaths.contains($0.path) })
+
+        let entries = LaunchpadLogic.folderEntries(from: visibleApps)
+        precondition(!entries.contains { $0.name == "Tools" })
+        precondition(entries.contains { $0.path == apps[3].path })
+        precondition(!entries.contains { $0.children.contains { hiddenPaths.contains($0.path) } })
     }
 
     private static func checkNestedManualGroups() {

@@ -93,6 +93,7 @@ private struct LaunchpadView: View {
     @State private var searchText = ""
     @State private var currentFolderPath: String?
     @State private var currentManualGroupID: String?
+    @State private var isShowingHiddenApps = false
     @State private var tileFrames: [String: CGRect] = [:]
     @State private var isGroupExitTargeted = false
     @State private var folderTitle = ""
@@ -105,12 +106,15 @@ private struct LaunchpadView: View {
     private let maximumGridColumnCount = 8
 
     private var entries: [AppEntry] {
-        store.entries(in: currentFolderPath, manualGroupID: currentManualGroupID, query: searchText)
+        if isShowingHiddenApps {
+            return store.hiddenEntries(query: searchText)
+        }
+        return store.entries(in: currentFolderPath, manualGroupID: currentManualGroupID, query: searchText)
     }
 
     private var searchField: some View {
         ZStack(alignment: .leading) {
-            if searchText.isEmpty {
+            if searchText.isEmpty && !searchFocused {
                 Text("搜索应用...")
                     .foregroundStyle(.white.opacity(0.9))
                     .allowsHitTesting(false)
@@ -145,20 +149,42 @@ private struct LaunchpadView: View {
                 }
                 .frame(maxWidth: 1360)
 
-                HStack(spacing: 9) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.white.opacity(0.52))
-                    searchField
+                HStack(spacing: 10) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.white.opacity(0.52))
+                        searchField
+                    }
+                    .padding(.horizontal, 15)
+                    .frame(width: 360, height: 40)
+                    .background(.white.opacity(0.08), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.13), lineWidth: 1))
+
+                    if isShowingHiddenApps || (currentFolderPath == nil && currentManualGroupID == nil) {
+                        Button {
+                            if isShowingHiddenApps {
+                                showRoot()
+                            } else {
+                                showHiddenApps()
+                            }
+                        } label: {
+                            Image(systemName: isShowingHiddenApps ? "chevron.left" : "eye.slash")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.82))
+                                .frame(width: 40, height: 40)
+                                .background(.white.opacity(0.08), in: Circle())
+                                .overlay(Circle().stroke(.white.opacity(0.13), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help(isShowingHiddenApps ? "返回 Launchpad" : "已隐藏应用")
+                        .accessibilityLabel(isShowingHiddenApps ? "返回 Launchpad" : "已隐藏应用")
+                    }
                 }
-                .padding(.horizontal, 15)
-                .frame(width: 360, height: 40)
-                .background(.white.opacity(0.08), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.13), lineWidth: 1))
 
                 GeometryReader { scrollArea in
                     ScrollView {
-                        if entries.isEmpty && !store.apps.isEmpty {
-                            Text("没有匹配的应用")
+                        if entries.isEmpty && (!store.apps.isEmpty || isShowingHiddenApps) {
+                            Text(isShowingHiddenApps && store.hiddenAppCount == 0 ? "没有隐藏的应用" : "没有匹配的应用")
                                 .font(.system(size: 15))
                                 .foregroundStyle(.white.opacity(0.65))
                                 .frame(maxWidth: .infinity)
@@ -169,7 +195,7 @@ private struct LaunchpadView: View {
                                     AppTile(
                                         entry: entry,
                                         store: store,
-                                        isDraggable: searchText.isEmpty,
+                                        isDraggable: searchText.isEmpty && !isShowingHiddenApps,
                                         onOpen: { open(entry) },
                                         onGroupDrop: { providers in
                                             handleGroupDrop(providers, onto: entry)
@@ -282,7 +308,16 @@ private struct LaunchpadView: View {
     private func showRoot() {
         currentFolderPath = nil
         currentManualGroupID = nil
+        isShowingHiddenApps = false
         folderTitle = ""
+        searchText = ""
+    }
+
+    private func showHiddenApps() {
+        currentFolderPath = nil
+        currentManualGroupID = nil
+        isShowingHiddenApps = true
+        folderTitle = "已隐藏应用"
         searchText = ""
     }
 
@@ -323,7 +358,7 @@ private struct LaunchpadView: View {
     }
 
     private func handleBackgroundTap() {
-        if currentFolderPath != nil || currentManualGroupID != nil {
+        if currentFolderPath != nil || currentManualGroupID != nil || isShowingHiddenApps {
             showRoot()
         } else {
             store.dismiss()
@@ -339,7 +374,7 @@ private struct LaunchpadView: View {
     }
 
     private func handleEscape() {
-        if currentFolderPath != nil || currentManualGroupID != nil {
+        if currentFolderPath != nil || currentManualGroupID != nil || isShowingHiddenApps {
             showRoot()
         } else {
             store.dismiss()
@@ -355,7 +390,7 @@ private struct LaunchpadView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider], at location: CGPoint) -> Bool {
-        guard searchText.isEmpty, let provider = providers.first else { return false }
+        guard !isShowingHiddenApps, searchText.isEmpty, let provider = providers.first else { return false }
         provider.loadObject(ofClass: NSString.self) { object, error in
             DispatchQueue.main.async {
                 defer { store.draggedPath = nil }
@@ -382,7 +417,8 @@ private struct LaunchpadView: View {
     }
 
     private func handleGroupDrop(_ providers: [NSItemProvider], onto target: AppEntry) -> Bool {
-        guard searchText.isEmpty,
+        guard !isShowingHiddenApps,
+              searchText.isEmpty,
               currentManualGroupID == nil,
               !providers.isEmpty,
               let sourcePath = store.draggedPath,
@@ -550,6 +586,11 @@ private struct AppTile: View {
         .frame(width: 122, height: 132)
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .contextMenu {
+            if let app = entry.app {
+                Button(store.isAppHidden(app) ? "取消隐藏应用" : "隐藏应用") {
+                    store.setAppHidden(app, hidden: !store.isAppHidden(app))
+                }
+            }
             if let groupID = entry.manualGroupID,
                let group = store.groups.first(where: { $0.id == groupID }) {
                 Button("重命名分组") { onRename(group) }
