@@ -221,14 +221,32 @@ public enum LaunchpadLogic {
     public static func filtered(_ entries: [AppEntry], query: String) -> [AppEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return entries }
-        return entries.filter { entry in
-            entry.name.localizedCaseInsensitiveContains(needle)
-                || entry.path.localizedCaseInsensitiveContains(needle)
-                || entry.children.contains {
-                    $0.name.localizedCaseInsensitiveContains(needle)
-                        || $0.path.localizedCaseInsensitiveContains(needle)
-                }
+        return entries.filter { matches(query: needle, entry: $0) }
+    }
+
+    public static func firstMatchingApp(in entries: [AppEntry], query: String) -> InstalledApp? {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        for entry in entries {
+            if let app = entry.app, matches(query: needle, app: app) {
+                return app
+            }
+            if let app = entry.children.first(where: { matches(query: needle, app: $0) }) {
+                return app
+            }
         }
+        return nil
+    }
+
+    private static func matches(query: String, entry: AppEntry) -> Bool {
+        entry.name.localizedCaseInsensitiveContains(query)
+            || entry.path.localizedCaseInsensitiveContains(query)
+            || entry.children.contains { matches(query: query, app: $0) }
+    }
+
+    private static func matches(query: String, app: InstalledApp) -> Bool {
+        query.isEmpty
+            || app.name.localizedCaseInsensitiveContains(query)
+            || app.path.localizedCaseInsensitiveContains(query)
     }
 
     public static func visibleApps(from apps: [InstalledApp], hiddenPaths: Set<String>) -> [InstalledApp] {
@@ -417,7 +435,7 @@ public final class LaunchpadStore: ObservableObject {
     private let ordersURL: URL
     private let appsCacheURL: URL
     private let hiddenAppsURL: URL
-    private var iconCache: [String: NSImage] = [:]
+    private let iconCache: NSCache<NSString, NSImage>
     private var scanTask: Task<Void, Never>?
     private var settingsLoadFailed = false
 
@@ -434,6 +452,8 @@ public final class LaunchpadStore: ObservableObject {
         ordersURL = supportDirectory.appendingPathComponent("app-order.json")
         appsCacheURL = supportDirectory.appendingPathComponent("apps-cache.json")
         hiddenAppsURL = supportDirectory.appendingPathComponent("hidden-apps.json")
+        iconCache = NSCache<NSString, NSImage>()
+        iconCache.countLimit = 256
         loadSettings()
         apps = (try? JSONDecoder().decode([InstalledApp].self, from: Data(contentsOf: appsCacheURL))) ?? []
         apps.removeAll { isLaunchpadBundle(Bundle(url: URL(fileURLWithPath: $0.path))) }
@@ -456,6 +476,7 @@ public final class LaunchpadStore: ObservableObject {
                     try Self.scanApplications()
                 }.value
                 guard !Task.isCancelled else { return }
+                self.iconCache.removeAllObjects()
                 self.isScanning = false
                 guard scanned != self.apps else { return }
                 self.apps = scanned
@@ -548,12 +569,13 @@ public final class LaunchpadStore: ObservableObject {
     }
 
     public func icon(for path: String) -> NSImage {
-        if let cachedIcon = iconCache[path] {
+        let key = path as NSString
+        if let cachedIcon = iconCache.object(forKey: key) {
             return cachedIcon
         }
 
         let icon = NSWorkspace.shared.icon(forFile: path)
-        iconCache[path] = icon
+        iconCache.setObject(icon, forKey: key)
         return icon
     }
 

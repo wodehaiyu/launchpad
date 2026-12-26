@@ -405,7 +405,7 @@ private struct LaunchpadView: View {
     private func launchFirstMatch() {
         guard currentFolderPath == nil,
               currentManualGroupID == nil,
-              let app = entries.first?.app else { return }
+              let app = LaunchpadLogic.firstMatchingApp(in: entries, query: searchText) else { return }
         store.dismiss()
         store.open(app)
     }

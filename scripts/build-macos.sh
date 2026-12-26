@@ -4,29 +4,41 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-BUILD_TRIPLE="x86_64-apple-macosx26.0"
-swift build --configuration release --triple "$BUILD_TRIPLE"
-BUILD_BIN_DIR="$(swift build --configuration release --triple "$BUILD_TRIPLE" --show-bin-path)"
+MACOS_VERSION="26.0"
 
-APP_BUNDLE="$ROOT/dist/LaunchpadApp.app"
+build_app() {
+    local architecture="$1"
+    local app_bundle_name="$2"
+    local archive_name="$3"
+    local build_triple="${architecture}-apple-macosx${MACOS_VERSION}"
+    local build_bin_dir
+    local app_bundle="$ROOT/dist/$app_bundle_name"
+    local archive="$ROOT/dist/$archive_name"
 
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
-cp "$BUILD_BIN_DIR/LaunchpadApp" "$APP_BUNDLE/Contents/MacOS/LaunchpadApp"
-cp "$ROOT/app-resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
-cp "$ROOT/Launchpad.icns" "$APP_BUNDLE/Contents/Resources/Launchpad.icns"
-chmod +x "$APP_BUNDLE/Contents/MacOS/LaunchpadApp"
+    swift build --configuration release --triple "$build_triple"
+    build_bin_dir="$(swift build --configuration release --triple "$build_triple" --show-bin-path)"
 
-plutil -lint "$APP_BUNDLE/Contents/Info.plist"
-ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/LaunchpadApp")"
-if [[ "$ARCHS" != "x86_64" ]]; then
-    printf 'Expected an x86_64 app binary, found: %s\n' "$ARCHS" >&2
-    exit 1
-fi
-touch "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents" "$APP_BUNDLE"
+    mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
+    cp "$build_bin_dir/LaunchpadApp" "$app_bundle/Contents/MacOS/LaunchpadApp"
+    cp "$ROOT/app-resources/Info.plist" "$app_bundle/Contents/Info.plist"
+    cp "$ROOT/Launchpad.icns" "$app_bundle/Contents/Resources/Launchpad.icns"
+    chmod +x "$app_bundle/Contents/MacOS/LaunchpadApp"
 
-ditto -c -k --sequesterRsrc --keepParent \
-    "$APP_BUNDLE" \
-    "$ROOT/dist/LaunchpadApp-mac-x64.zip"
+    plutil -lint "$app_bundle/Contents/Info.plist"
+    local architectures
+    architectures="$(lipo -archs "$app_bundle/Contents/MacOS/LaunchpadApp")"
+    if [[ "$architectures" != "$architecture" ]]; then
+        printf 'Expected a %s app binary, found: %s\n' "$architecture" "$architectures" >&2
+        exit 1
+    fi
+    touch "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources" "$app_bundle/Contents" "$app_bundle"
 
-printf 'Built %s\n' "$APP_BUNDLE"
-printf 'Archived %s\n' "$ROOT/dist/LaunchpadApp-mac-x64.zip"
+    ditto -c -k --sequesterRsrc --keepParent "$app_bundle" "$archive"
+    unzip -tq "$archive"
+
+    printf 'Built %s\n' "$app_bundle"
+    printf 'Archived %s\n' "$archive"
+}
+
+build_app "x86_64" "LaunchpadApp.app" "LaunchpadApp-mac-x64.zip"
+build_app "arm64" "LaunchpadApp-arm64.app" "LaunchpadApp-mac-arm64.zip"

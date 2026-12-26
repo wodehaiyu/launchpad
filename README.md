@@ -52,18 +52,20 @@ Run the packaging script:
 ./scripts/build-macos.sh
 ```
 
-The script builds the app in Release configuration for `x86_64-apple-macosx26.0`, verifies the executable architecture, and creates these distributable files in `dist/`:
+The script builds the app in Release configuration for both `x86_64-apple-macosx26.0` and `arm64-apple-macosx26.0`, verifies each executable architecture, and creates these distributable files in `dist/`:
 
-- `LaunchpadApp.app`: the macOS application bundle.
-- `LaunchpadApp-mac-x64.zip`: a ZIP archive containing the application bundle.
+- `LaunchpadApp.app` and `LaunchpadApp-mac-x64.zip`: the Intel x86_64 app bundle and archive.
+- `LaunchpadApp-arm64.app` and `LaunchpadApp-mac-arm64.zip`: the native Apple Silicon arm64 app bundle and archive.
 
-The repository includes the prebuilt app bundle and ZIP archive. The build targets Intel x86_64 Macs and also runs on Apple Silicon through Rosetta 2. It requires macOS 26 or later and has app version 1.0.0 (build 1). It is not code-signed or notarized, so macOS may display a security warning when you first open it.
+Both packages require macOS 26 or later and have app version 1.0.0 (build 1). They are not code-signed or notarized, so macOS may display a security warning when you first open them.
 
 To open the app bundle built on your machine:
 
 ```sh
 open dist/LaunchpadApp.app
 ```
+
+For Apple Silicon, open `dist/LaunchpadApp-arm64.app`.
 
 ## Project Structure
 

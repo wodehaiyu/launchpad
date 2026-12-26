@@ -267,6 +267,16 @@ enum LaunchpadLogicChecks {
         precondition(LaunchpadLogic.filtered(entries, query: "two").map(\.name) == ["Tools"])
         let sorted = LaunchpadLogic.ordered(entries, paths: [apps[0].path])
         precondition(sorted.first?.path == apps[0].path)
+
+        let safari = InstalledApp(name: "Safari", path: "/Applications/Safari.app")
+        let browsers = AppEntry.folder(
+            name: "Browsers",
+            path: "manual-folder:browsers",
+            children: [apps[0], safari]
+        )
+        let results = LaunchpadLogic.filtered([browsers], query: "safari")
+        precondition(LaunchpadLogic.firstMatchingApp(in: results, query: "safari") == safari)
+        precondition(LaunchpadLogic.firstMatchingApp(in: [browsers], query: "Browsers") == nil)
     }
 
     private static func checkHiddenApps() {
