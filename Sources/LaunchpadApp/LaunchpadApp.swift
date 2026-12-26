@@ -68,10 +68,20 @@ final class LaunchpadAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     }
 
     private func showPanel(_ panel: NSPanel) {
+        let shouldAnimate = !panel.isVisible
         panel.setFrame(screenUnderPointer().frame, display: true)
         NSApp.activate(ignoringOtherApps: true)
+        if shouldAnimate {
+            panel.alphaValue = 0
+        }
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
+        if shouldAnimate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.26
+                panel.animator().alphaValue = 1
+            }
+        }
         DispatchQueue.main.async {
             panel.orderFrontRegardless()
         }
@@ -100,10 +110,19 @@ private struct LaunchpadView: View {
     @State private var groupToRename: ManualGroup?
     @State private var renameText = ""
     @FocusState private var searchFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("launchpad.appearanceMode") private var appearanceMode = "system"
 
-    private let gridColumnSpacing: CGFloat = 28
+    private let gridColumnSpacing: CGFloat = 24
+    private let gridRowSpacing: CGFloat = 20
     private let minimumGridColumnWidth: CGFloat = 112
     private let maximumGridColumnCount = 8
+    private let tileHeight: CGFloat = 132
+
+    private var sixRowPanelHeight: CGFloat {
+        let gridHeight = tileHeight * 6 + gridRowSpacing * 5 + 20
+        return gridHeight + 52 + 12
+    }
 
     private var entries: [AppEntry] {
         if isShowingHiddenApps {
@@ -112,135 +131,225 @@ private struct LaunchpadView: View {
         return store.entries(in: currentFolderPath, manualGroupID: currentManualGroupID, query: searchText)
     }
 
-    private var searchField: some View {
-        ZStack(alignment: .leading) {
-            if searchText.isEmpty && !searchFocused {
-                Text("搜索应用...")
-                    .foregroundStyle(.white.opacity(0.9))
-                    .allowsHitTesting(false)
-            }
-            TextField("", text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .foregroundStyle(.white)
-                .focused($searchFocused)
-                .onExitCommand(perform: handleEscape)
-                .onSubmit(launchFirstMatch)
+    private var isAtRoot: Bool {
+        currentFolderPath == nil && currentManualGroupID == nil && !isShowingHiddenApps
+    }
+
+    private var appearanceOverride: ColorScheme? {
+        switch appearanceMode {
+        case "light": .light
+        case "dark": .dark
+        default: nil
         }
     }
 
-    var body: some View {
-        ZStack {
-            Color(red: 0.025, green: 0.035, blue: 0.06)
-                .opacity(0.94)
+    private var displayedColorScheme: ColorScheme {
+        appearanceOverride ?? colorScheme
+    }
 
-            VStack(spacing: 18) {
-                HStack(spacing: 12) {
-                    Spacer()
+    private var surfaceColor: Color {
+        displayedColorScheme == .dark ? .black : .white
+    }
 
-                    if !folderTitle.isEmpty {
-                        Text(folderTitle)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .lineLimit(1)
+    private var searchField: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                ZStack(alignment: .leading) {
+                    if searchText.isEmpty && !searchFocused {
+                        Text("搜索应用...")
+                            .foregroundStyle(.secondary)
+                            .allowsHitTesting(false)
                     }
-
-                    Spacer()
+                    TextField("", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.primary)
+                        .focused($searchFocused)
+                        .onExitCommand(perform: handleEscape)
+                        .onSubmit(launchFirstMatch)
                 }
-                .frame(maxWidth: 1360)
+            }
+            .padding(.leading, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
 
-                HStack(spacing: 10) {
-                    HStack(spacing: 9) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.white.opacity(0.52))
-                        searchField
-                    }
-                    .padding(.horizontal, 15)
-                    .frame(width: 360, height: 40)
-                    .background(.white.opacity(0.08), in: Capsule())
-                    .overlay(Capsule().stroke(.white.opacity(0.13), lineWidth: 1))
+            Rectangle()
+                .fill(Color.primary.opacity(0.2))
+                .frame(width: 1, height: 28)
+                .padding(.horizontal, 12)
 
-                    Button(action: store.refreshApplications) {
-                        Group {
-                            if store.isScanning {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(.white.opacity(0.82))
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.82))
-                            }
-                        }
-                        .frame(width: 40, height: 40)
-                        .background(.white.opacity(0.08), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.13), lineWidth: 1))
+            HStack(spacing: 2) {
+                appearanceToggleButton
+                refreshButton
+                hiddenAppsButton
+            }
+            .padding(.trailing, 12)
+        }
+        .frame(width: 660, height: 54)
+        .background(surfaceColor.opacity(0.8), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(displayedColorScheme == .dark ? 0.28 : 0.58),
+                            Color.white.opacity(0.08)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+        }
+        .shadow(color: .black.opacity(0.08), radius: 16, y: 7)
+    }
+
+    private var appearanceToggleButton: some View {
+        Button {
+            appearanceMode = displayedColorScheme == .dark ? "light" : "dark"
+        } label: {
+            Image(systemName: displayedColorScheme == .dark ? "sun.max.fill" : "moon.fill")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(displayedColorScheme == .dark ? "切换到浅色模式" : "切换到深色模式")
+        .accessibilityLabel(displayedColorScheme == .dark ? "切换到浅色模式" : "切换到深色模式")
+    }
+
+    private var refreshButton: some View {
+        Button(action: store.refreshApplications) {
+            Group {
+                if store.isScanning {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.primary)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .medium))
+                }
+            }
+            .frame(width: 40, height: 40)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isScanning)
+        .help(store.isScanning ? "正在刷新应用..." : "刷新应用")
+        .accessibilityLabel(store.isScanning ? "正在刷新应用" : "刷新应用")
+    }
+
+    @ViewBuilder
+    private var hiddenAppsButton: some View {
+        if isShowingHiddenApps || (currentFolderPath == nil && currentManualGroupID == nil) {
+            Button {
+                if isShowingHiddenApps {
+                    showRoot()
+                } else {
+                    showHiddenApps()
+                }
+            } label: {
+                Image(systemName: isShowingHiddenApps ? "chevron.left" : "eye.slash")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(isShowingHiddenApps ? "返回 Launchpad" : "已隐藏应用")
+            .accessibilityLabel(isShowingHiddenApps ? "返回 Launchpad" : "已隐藏应用")
+        }
+    }
+
+    private var topBar: some View {
+        ZStack {
+            searchField
+            HStack {
+                if !isAtRoot {
+                    Button(action: showRoot) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 46, height: 46)
                     }
                     .buttonStyle(.plain)
-                    .disabled(store.isScanning)
-                    .help(store.isScanning ? "正在刷新应用..." : "刷新应用")
-                    .accessibilityLabel(store.isScanning ? "正在刷新应用" : "刷新应用")
-
-                    if isShowingHiddenApps || (currentFolderPath == nil && currentManualGroupID == nil) {
-                        Button {
-                            if isShowingHiddenApps {
-                                showRoot()
-                            } else {
-                                showHiddenApps()
-                            }
-                        } label: {
-                            Image(systemName: isShowingHiddenApps ? "chevron.left" : "eye.slash")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.82))
-                                .frame(width: 40, height: 40)
-                                .background(.white.opacity(0.08), in: Circle())
-                                .overlay(Circle().stroke(.white.opacity(0.13), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .help(isShowingHiddenApps ? "返回 Launchpad" : "已隐藏应用")
-                        .accessibilityLabel(isShowingHiddenApps ? "返回 Launchpad" : "已隐藏应用")
-                    }
+                    .background(surfaceColor.opacity(0.8), in: Circle())
+                    .help("返回 Launchpad")
+                    .accessibilityLabel("返回 Launchpad")
                 }
 
-                GeometryReader { scrollArea in
-                    ScrollView {
-                        if entries.isEmpty && (!store.apps.isEmpty || isShowingHiddenApps) {
-                            Text(isShowingHiddenApps && store.hiddenAppCount == 0 ? "没有隐藏的应用" : "没有匹配的应用")
-                                .font(.system(size: 15))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 52)
-                        } else {
-                            LazyVGrid(columns: gridColumns(for: scrollArea.size.width), spacing: 25) {
-                                ForEach(entries) { entry in
-                                    AppTile(
-                                        entry: entry,
-                                        store: store,
-                                        isDraggable: searchText.isEmpty && !isShowingHiddenApps,
-                                        onOpen: { open(entry) },
-                                        onGroupDrop: { providers in
-                                            handleGroupDrop(providers, onto: entry)
-                                        },
-                                        onRename: { group in
-                                            groupToRename = group
-                                            renameText = group.name
-                                        }
-                                    )
-                                }
+                Spacer()
+            }
+        }
+        .frame(maxWidth: 1400)
+        .frame(height: 52)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            if store.isScanning && store.apps.isEmpty {
+                ProgressView()
+                    .controlSize(.large)
+                Text("正在扫描应用…")
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: isShowingHiddenApps ? "eye.slash" : "magnifyingglass")
+                    .font(.system(size: 24, weight: .regular))
+                    .foregroundStyle(.secondary)
+                Text(isShowingHiddenApps && store.hiddenAppCount == 0 ? "没有隐藏的应用" : "没有匹配的应用")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 14))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var glassPanel: some View {
+        VStack(spacing: 0) {
+            if !folderTitle.isEmpty {
+                Text(folderTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .padding(.top, 24)
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            GeometryReader { gridArea in
+                if entries.isEmpty {
+                    emptyState
+                } else {
+                    ScrollView(.vertical) {
+                        LazyVGrid(columns: gridColumns(for: gridArea.size.width), spacing: gridRowSpacing) {
+                            ForEach(entries) { entry in
+                                AppTile(
+                                    entry: entry,
+                                    store: store,
+                                    isDraggable: searchText.isEmpty && !isShowingHiddenApps,
+                                    onOpen: { open(entry) },
+                                    onGroupDrop: { providers in
+                                        handleGroupDrop(providers, onto: entry)
+                                    },
+                                    onRename: { group in
+                                        groupToRename = group
+                                        renameText = group.name
+                                    }
+                                )
                             }
-                            .frame(maxWidth: 1332)
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: scrollArea.size.height, alignment: .top)
-                            .coordinateSpace(name: "app-grid")
-                            .onPreferenceChange(TileFramePreferenceKey.self) { tileFrames = $0 }
-                            .onDrop(of: [UTType.plainText], isTargeted: nil) { providers, location in
-                                handleDrop(providers, at: location)
-                            }
-                            .background {
-                                backgroundTapTarget
-                            }
+                        }
+                        .frame(maxWidth: 1332)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: gridArea.size.height, alignment: .top)
+                        .coordinateSpace(name: "app-grid")
+                        .onPreferenceChange(TileFramePreferenceKey.self) { tileFrames = $0 }
+                        .onDrop(of: [UTType.plainText], isTargeted: nil) { providers, location in
+                            handleDrop(providers, at: location)
+                        }
+                        .background {
+                            backgroundTapTarget
                         }
                     }
                     .scrollIndicators(.hidden)
@@ -248,31 +357,68 @@ private struct LaunchpadView: View {
                         backgroundTapTarget
                     }
                 }
-                .frame(maxWidth: 1440)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, folderTitle.isEmpty ? 52 : 0)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 1440, maxHeight: sixRowPanelHeight)
+        .background {
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .fill(.ultraThinMaterial.opacity(0.5))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 34, style: .continuous)
+                        .fill(surfaceColor.opacity(0.7))
+                }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(displayedColorScheme == .dark ? 0.34 : 0.62),
+                            Color.white.opacity(0.08),
+                            Color.white.opacity(displayedColorScheme == .dark ? 0.18 : 0.32)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+        }
+        .shadow(color: .black.opacity(displayedColorScheme == .dark ? 0.28 : 0.15), radius: 36, y: 20)
+        .background {
+            backgroundTapTarget
+        }
+    }
 
-                if store.isScanning && store.apps.isEmpty {
-                    ProgressView("正在扫描应用...")
-                        .tint(.white)
-                        .foregroundStyle(.white.opacity(0.7))
+    var body: some View {
+        GeometryReader { screen in
+            ZStack {
+                VStack(spacing: 18) {
+                    topBar
+                    glassPanel
+                        .overlay(alignment: .trailing) {
+                            if currentManualGroupID != nil, store.draggedPath != nil {
+                                groupExitDropTarget
+                                    .padding(.trailing, 36)
+                                    .transition(.opacity)
+                            }
+                        }
+                }
+                .padding(.horizontal, min(max(screen.size.width * 0.055, 24), 88))
+                .padding(.top, max(screen.size.height * 0.055, 32))
+                .padding(.bottom, max(screen.size.height * 0.055, 32))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    backgroundTapTarget
                 }
             }
-            .padding(.horizontal, 36)
-            .padding(.top, 34)
-            .padding(.bottom, 28)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                backgroundTapTarget
-            }
+            .frame(width: screen.size.width, height: screen.size.height)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.clear)
-        .overlay(alignment: .trailing) {
-            if currentManualGroupID != nil, store.draggedPath != nil {
-                groupExitDropTarget
-                    .padding(.trailing, 36)
-                    .transition(.opacity)
-            }
-        }
+        .preferredColorScheme(appearanceOverride)
         .onAppear {
             searchFocused = true
         }
@@ -301,7 +447,7 @@ private struct LaunchpadView: View {
     }
 
     private func gridColumns(for availableWidth: CGFloat) -> [GridItem] {
-        let gridWidth = min(max(availableWidth - 56, 0), 1332)
+        let gridWidth = min(max(availableWidth - 48, 0), 1332)
         let columnCount = min(
             maximumGridColumnCount,
             max(1, Int((gridWidth + gridColumnSpacing) / (minimumGridColumnWidth + gridColumnSpacing)))
@@ -319,27 +465,33 @@ private struct LaunchpadView: View {
             store.dismiss()
             store.open(app)
         case .folder:
-            currentFolderPath = entry.path
-            currentManualGroupID = entry.manualGroupID
-            folderTitle = entry.name
-            searchText = ""
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+                currentFolderPath = entry.path
+                currentManualGroupID = entry.manualGroupID
+                folderTitle = entry.name
+                searchText = ""
+            }
         }
     }
 
     private func showRoot() {
-        currentFolderPath = nil
-        currentManualGroupID = nil
-        isShowingHiddenApps = false
-        folderTitle = ""
-        searchText = ""
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            currentFolderPath = nil
+            currentManualGroupID = nil
+            isShowingHiddenApps = false
+            folderTitle = ""
+            searchText = ""
+        }
     }
 
     private func showHiddenApps() {
-        currentFolderPath = nil
-        currentManualGroupID = nil
-        isShowingHiddenApps = true
-        folderTitle = "已隐藏应用"
-        searchText = ""
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            currentFolderPath = nil
+            currentManualGroupID = nil
+            isShowingHiddenApps = true
+            folderTitle = "已隐藏应用"
+            searchText = ""
+        }
     }
 
     private func removeDraggedAppFromCurrentGroup(_ providers: [NSItemProvider]) -> Bool {
@@ -359,16 +511,16 @@ private struct LaunchpadView: View {
             Text("移出分组")
                 .font(.system(size: 13, weight: .medium))
         }
-        .foregroundStyle(.white.opacity(isGroupExitTargeted ? 1 : 0.82))
+        .foregroundStyle(.primary.opacity(isGroupExitTargeted ? 1 : 0.82))
         .frame(width: 132, height: 150)
         .background(
             RoundedRectangle(cornerRadius: 18)
-                .fill(.white.opacity(isGroupExitTargeted ? 0.16 : 0.07))
+                .fill(Color.primary.opacity(isGroupExitTargeted ? 0.12 : 0.055))
         )
         .overlay {
             RoundedRectangle(cornerRadius: 18)
                 .stroke(
-                    .white.opacity(isGroupExitTargeted ? 0.95 : 0.5),
+                    Color.primary.opacity(isGroupExitTargeted ? 0.72 : 0.32),
                     style: StrokeStyle(lineWidth: isGroupExitTargeted ? 2 : 1.5, dash: [7, 5])
                 )
         }
@@ -518,6 +670,7 @@ private struct AppTile: View {
     @State private var isEditingGroupName = false
     @State private var groupName = ""
     @FocusState private var groupNameFocused: Bool
+    @State private var isHovered = false
 
     var body: some View {
         VStack(spacing: 9) {
@@ -525,17 +678,17 @@ private struct AppTile: View {
                 ZStack {
                     if entry.kind == .folder {
                         RoundedRectangle(cornerRadius: 17)
-                            .fill(.white.opacity(0.085))
+                            .fill(Color.primary.opacity(0.07))
                             .overlay {
                                 if entry.manualGroupID != nil {
                                     RoundedRectangle(cornerRadius: 17)
                                         .stroke(
-                                            .white.opacity(0.55),
+                                            Color.primary.opacity(0.52),
                                             style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
                                         )
                                 } else {
                                     RoundedRectangle(cornerRadius: 17)
-                                        .stroke(.white.opacity(0.2), lineWidth: 1)
+                                        .stroke(Color.primary.opacity(0.18), lineWidth: 1)
                                 }
                             }
                             .frame(width: 75, height: 75)
@@ -557,6 +710,8 @@ private struct AppTile: View {
                     }
                 }
                 .frame(width: 96, height: 96)
+                .scaleEffect(isHovered ? 1.075 : 1)
+                .animation(.spring(response: 0.24, dampingFraction: 0.68), value: isHovered)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -567,7 +722,7 @@ private struct AppTile: View {
                         .textFieldStyle(.plain)
                         .multilineTextAlignment(.center)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(.primary.opacity(0.92))
                         .frame(width: 108)
                         .focused($groupNameFocused)
                         .onSubmit(saveGroupName)
@@ -583,7 +738,7 @@ private struct AppTile: View {
                 } else if entry.manualGroupID != nil {
                     Text(entry.name)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(.primary.opacity(0.92))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: 108)
@@ -593,7 +748,7 @@ private struct AppTile: View {
                     Button(action: onOpen) {
                         Text(entry.name)
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.92))
+                            .foregroundStyle(.primary.opacity(0.92))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: 108)
@@ -605,6 +760,12 @@ private struct AppTile: View {
             .frame(width: 122)
         }
         .frame(width: 122, height: 132)
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.primary.opacity(isHovered ? 0.055 : 0))
+        }
+        .animation(.easeOut(duration: 0.16), value: isHovered)
+        .onHover { isHovered = $0 }
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .contextMenu {
             if let app = entry.app {
