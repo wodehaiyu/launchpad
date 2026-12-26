@@ -367,6 +367,38 @@ public enum LaunchpadLogic {
     }
 }
 
+private struct PersistedSettings: Codable {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion: Int
+    var groups: [ManualGroup]
+    var appOrders: [String: [String]]
+    var hiddenAppPaths: Set<String>
+
+    init(
+        schemaVersion: Int = currentSchemaVersion,
+        groups: [ManualGroup] = [],
+        appOrders: [String: [String]] = [:],
+        hiddenAppPaths: Set<String> = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.groups = groups
+        self.appOrders = appOrders
+        self.hiddenAppPaths = hiddenAppPaths
+    }
+}
+
+private enum SettingsPersistenceError: LocalizedError {
+    case unsupportedSchemaVersion(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedSchemaVersion(let version):
+            return "不支持的应用设置版本：\(version)"
+        }
+    }
+}
+
 @MainActor
 public final class LaunchpadStore: ObservableObject {
     @Published public private(set) var apps: [InstalledApp] = []
@@ -380,33 +412,34 @@ public final class LaunchpadStore: ObservableObject {
 
     private let fileManager = FileManager.default
     private let supportDirectory: URL
+    private let settingsURL: URL
     private let groupsURL: URL
     private let ordersURL: URL
     private let appsCacheURL: URL
     private let hiddenAppsURL: URL
     private var iconCache: [String: NSImage] = [:]
     private var scanTask: Task<Void, Never>?
+    private var settingsLoadFailed = false
 
-    public init() {
-        let home = fileManager.homeDirectoryForCurrentUser
-        supportDirectory = home
+    public convenience init() {
+        self.init(applicationSupportDirectory: nil, automaticallyRefresh: true)
+    }
+
+    public init(applicationSupportDirectory: URL? = nil, automaticallyRefresh: Bool = true) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        supportDirectory = applicationSupportDirectory ?? home
             .appendingPathComponent("Library/Application Support/launchpadapp", isDirectory: true)
+        settingsURL = supportDirectory.appendingPathComponent("settings.json")
         groupsURL = supportDirectory.appendingPathComponent("app-groups.json")
         ordersURL = supportDirectory.appendingPathComponent("app-order.json")
         appsCacheURL = supportDirectory.appendingPathComponent("apps-cache.json")
         hiddenAppsURL = supportDirectory.appendingPathComponent("hidden-apps.json")
-        groups = (try? JSONDecoder().decode([ManualGroup].self, from: Data(contentsOf: groupsURL))) ?? []
-        appOrders = (try? JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: ordersURL))) ?? [:]
+        loadSettings()
         apps = (try? JSONDecoder().decode([InstalledApp].self, from: Data(contentsOf: appsCacheURL))) ?? []
         apps.removeAll { isLaunchpadBundle(Bundle(url: URL(fileURLWithPath: $0.path))) }
-        if fileManager.fileExists(atPath: hiddenAppsURL.path) {
-            do {
-                hiddenAppPaths = try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: hiddenAppsURL))
-            } catch {
-                errorMessage = "读取隐藏应用设置失败：\(error.localizedDescription)"
-            }
+        if automaticallyRefresh {
+            refreshApplications()
         }
-        refreshApplications()
     }
 
     deinit {
@@ -486,13 +519,8 @@ public final class LaunchpadStore: ObservableObject {
             updatedPaths.remove(app.path)
         }
         guard updatedPaths != hiddenAppPaths else { return }
-
-        do {
-            try persist(updatedPaths, to: hiddenAppsURL)
-            hiddenAppPaths = updatedPaths
-        } catch {
-            errorMessage = "保存隐藏应用设置失败：\(error.localizedDescription)"
-        }
+        guard persistSettings(groups: groups, appOrders: appOrders, hiddenAppPaths: updatedPaths) else { return }
+        hiddenAppPaths = updatedPaths
     }
 
     public func children(of entry: AppEntry) -> [InstalledApp] {
@@ -540,13 +568,13 @@ public final class LaunchpadStore: ObservableObject {
     }
 
     public func saveOrder(_ paths: [String], context: String?) {
-        let uniquePaths = Array(NSOrderedSet(array: paths)) as? [String] ?? paths
-        appOrders[Self.orderKey(for: context)] = uniquePaths
-        do {
-            try persist(appOrders, to: ordersURL)
-        } catch {
-            errorMessage = "保存应用排序失败：\(error.localizedDescription)"
-        }
+        var seen = Set<String>()
+        let uniquePaths = paths.filter { seen.insert($0).inserted }
+        var updatedOrders = appOrders
+        updatedOrders[Self.orderKey(for: context)] = uniquePaths
+        guard updatedOrders != appOrders else { return }
+        guard persistSettings(groups: groups, appOrders: updatedOrders, hiddenAppPaths: hiddenAppPaths) else { return }
+        appOrders = updatedOrders
     }
 
     public func createGroup(with firstPath: String, and secondPath: String, context: String?) {
@@ -558,9 +586,15 @@ public final class LaunchpadStore: ObservableObject {
             apps: apps,
             context: context
         ) else { return }
+        var updatedOrders = appOrders
+        updatedOrders[Self.orderKey(for: context)] = update.order
+        guard persistSettings(
+            groups: update.groups,
+            appOrders: updatedOrders,
+            hiddenAppPaths: hiddenAppPaths
+        ) else { return }
         groups = update.groups
-        persistGroups()
-        saveOrder(update.order, context: context)
+        appOrders = updatedOrders
     }
 
     public func renameGroup(_ id: String, to name: String) {
@@ -568,19 +602,27 @@ public final class LaunchpadStore: ObservableObject {
     }
 
     public func removeFromGroup(_ appPath: String, groupID: String) {
-        guard let index = groups.firstIndex(where: { $0.id == groupID }) else { return }
-        let context = groups[index].context
-        groups[index].appPaths.removeAll { $0 == appPath }
-        if groups[index].appPaths.count < 2 {
-            let group = groups.remove(at: index)
-            var order = appOrders[Self.orderKey(for: context)] ?? []
+        var updatedGroups = groups
+        var updatedOrders = appOrders
+        guard let groupIndex = updatedGroups.firstIndex(where: { $0.id == groupID }) else { return }
+        let context = updatedGroups[groupIndex].context
+        updatedGroups[groupIndex].appPaths.removeAll { $0 == appPath }
+        if updatedGroups[groupIndex].appPaths.count < 2 {
+            let group = updatedGroups.remove(at: groupIndex)
+            var order = updatedOrders[Self.orderKey(for: context)] ?? []
             let groupPath = "manual-folder:\(group.id)"
-            let index = order.firstIndex(of: groupPath) ?? order.count
+            let orderIndex = order.firstIndex(of: groupPath) ?? order.count
             order.removeAll { $0 == groupPath }
-            order.insert(contentsOf: group.appPaths, at: min(index, order.count))
-            saveOrder(order, context: context)
+            order.insert(contentsOf: group.appPaths, at: min(orderIndex, order.count))
+            updatedOrders[Self.orderKey(for: context)] = order
         }
-        persistGroups()
+        guard persistSettings(
+            groups: updatedGroups,
+            appOrders: updatedOrders,
+            hiddenAppPaths: hiddenAppPaths
+        ) else { return }
+        groups = updatedGroups
+        appOrders = updatedOrders
     }
 
     public func reorder(
@@ -608,16 +650,95 @@ public final class LaunchpadStore: ObservableObject {
     }
 
     private func updateGroup(_ id: String, transform: (inout ManualGroup) -> Void) {
-        guard let index = groups.firstIndex(where: { $0.id == id }) else { return }
-        transform(&groups[index])
-        persistGroups()
+        var updatedGroups = groups
+        guard let index = updatedGroups.firstIndex(where: { $0.id == id }) else { return }
+        transform(&updatedGroups[index])
+        guard persistSettings(
+            groups: updatedGroups,
+            appOrders: appOrders,
+            hiddenAppPaths: hiddenAppPaths
+        ) else { return }
+        groups = updatedGroups
     }
 
-    private func persistGroups() {
+    private func loadSettings() {
+        if fileManager.fileExists(atPath: settingsURL.path) {
+            do {
+                let settings = try JSONDecoder().decode(
+                    PersistedSettings.self,
+                    from: Data(contentsOf: settingsURL)
+                )
+                guard settings.schemaVersion == PersistedSettings.currentSchemaVersion else {
+                    throw SettingsPersistenceError.unsupportedSchemaVersion(settings.schemaVersion)
+                }
+                groups = settings.groups
+                appOrders = settings.appOrders
+                hiddenAppPaths = settings.hiddenAppPaths
+            } catch {
+                settingsLoadFailed = true
+                errorMessage = "读取应用设置失败：\(error.localizedDescription)"
+            }
+            return
+        }
+
         do {
-            try persist(groups, to: groupsURL)
+            let settings = try loadLegacySettings()
+            groups = settings.groups
+            appOrders = settings.appOrders
+            hiddenAppPaths = settings.hiddenAppPaths
+
+            guard hasLegacySettings else { return }
+            do {
+                try persist(settings, to: settingsURL)
+            } catch {
+                errorMessage = "迁移应用设置失败：\(error.localizedDescription)"
+            }
         } catch {
-            errorMessage = "保存文件夹失败：\(error.localizedDescription)"
+            settingsLoadFailed = true
+            errorMessage = "读取旧版应用设置失败：\(error.localizedDescription)"
+        }
+    }
+
+    private var hasLegacySettings: Bool {
+        [groupsURL, ordersURL, hiddenAppsURL].contains {
+            fileManager.fileExists(atPath: $0.path)
+        }
+    }
+
+    private func loadLegacySettings() throws -> PersistedSettings {
+        PersistedSettings(
+            groups: try decodeIfPresent([ManualGroup].self, from: groupsURL) ?? [],
+            appOrders: try decodeIfPresent([String: [String]].self, from: ordersURL) ?? [:],
+            hiddenAppPaths: try decodeIfPresent(Set<String>.self, from: hiddenAppsURL) ?? []
+        )
+    }
+
+    private func decodeIfPresent<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    }
+
+    private func persistSettings(
+        groups: [ManualGroup],
+        appOrders: [String: [String]],
+        hiddenAppPaths: Set<String>
+    ) -> Bool {
+        guard !settingsLoadFailed else {
+            errorMessage = "应用设置读取失败，本次更改未保存，以避免覆盖原有数据。"
+            return false
+        }
+
+        do {
+            let settings = PersistedSettings(
+                groups: groups,
+                appOrders: appOrders,
+                hiddenAppPaths: hiddenAppPaths
+            )
+            try persist(settings, to: settingsURL)
+            return true
+        } catch {
+            errorMessage = "保存应用设置失败：\(error.localizedDescription)"
+            return false
         }
     }
 
@@ -629,6 +750,23 @@ public final class LaunchpadStore: ObservableObject {
 
     private static func orderKey(for context: String?) -> String {
         context.map { "folder:\($0)" } ?? "root"
+    }
+
+    nonisolated private static func installedApp(
+        at url: URL,
+        fileManager: FileManager
+    ) -> InstalledApp? {
+        guard url.pathExtension == "app" else { return nil }
+        let bundle = Bundle(url: url)
+        guard !isLaunchpadBundle(bundle) else { return nil }
+        let localizedInfo = bundle?.localizedInfoDictionary ?? [:]
+        let info = bundle?.infoDictionary ?? [:]
+        let name = localizedInfo["CFBundleDisplayName"] as? String
+            ?? localizedInfo["CFBundleName"] as? String
+            ?? info["CFBundleDisplayName"] as? String
+            ?? info["CFBundleName"] as? String
+            ?? fileManager.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        return InstalledApp(name: name, path: url.path)
     }
 
     nonisolated private static func scanApplications() throws -> [InstalledApp] {
@@ -649,19 +787,21 @@ public final class LaunchpadStore: ObservableObject {
             ) else { continue }
 
             for case let url as URL in enumerator {
-                guard url.pathExtension == "app" else { continue }
-                let bundle = Bundle(url: url)
-                guard !isLaunchpadBundle(bundle) else { continue }
-                let localizedInfo = bundle?.localizedInfoDictionary ?? [:]
-                let info = bundle?.infoDictionary ?? [:]
-                let name = localizedInfo["CFBundleDisplayName"] as? String
-                    ?? localizedInfo["CFBundleName"] as? String
-                    ?? bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String
-                    ?? info["CFBundleDisplayName"] as? String
-                    ?? info["CFBundleName"] as? String
-                    ?? fileManager.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-                found[url.path] = InstalledApp(name: name, path: url.path)
+                guard let app = installedApp(at: url, fileManager: fileManager) else { continue }
+                found[app.path] = app
                 enumerator.skipDescendants()
+            }
+
+            let directChildren = try fileManager.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: []
+            )
+            for url in directChildren
+                where url.pathExtension == "app" && !url.lastPathComponent.hasPrefix(".") {
+                guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true,
+                      let app = installedApp(at: url, fileManager: fileManager) else { continue }
+                found[app.path] = app
             }
         }
         return found.values.sorted {

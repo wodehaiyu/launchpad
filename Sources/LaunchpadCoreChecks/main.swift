@@ -12,7 +12,7 @@ enum LaunchpadLogicChecks {
         InstalledApp(name: "Activity Monitor", path: "/System/Applications/Utilities/Activity Monitor.app")
     ]
 
-    static func main() {
+    static func main() async {
         checkAutomaticFolders()
         checkManualGroups()
         checkGroupingAutomaticFolder()
@@ -27,7 +27,30 @@ enum LaunchpadLogicChecks {
         checkNestedManualGroups()
         checkSearchAndOrder()
         checkHiddenApps()
+        checkSettingsPersistence()
+        await checkSafariDiscovery()
         print("All native logic checks passed.")
+    }
+
+    @MainActor
+    private static func checkSafariDiscovery() async {
+        let safariPath = "/Applications/Safari.app"
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: safariPath) else { return }
+
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("LaunchpadSafariCheck-\(UUID().uuidString)", isDirectory: true)
+        let store = LaunchpadStore(applicationSupportDirectory: directory, automaticallyRefresh: true)
+        for _ in 0..<500 where store.isScanning {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(store.errorMessage == nil, store.errorMessage ?? "Application scanning failed.")
+        precondition(!store.isScanning, "Application scanning timed out.")
+        precondition(
+            store.apps.contains { $0.path == safariPath },
+            "Safari's /Applications symlink must be included in the app scan."
+        )
+        try? fileManager.removeItem(at: directory)
     }
 
     private static func checkAutomaticFolders() {
@@ -258,6 +281,89 @@ enum LaunchpadLogicChecks {
         precondition(!entries.contains { $0.name == "Tools" })
         precondition(entries.contains { $0.path == apps[3].path })
         precondition(!entries.contains { $0.children.contains { hiddenPaths.contains($0.path) } })
+    }
+
+    @MainActor
+    private static func checkSettingsPersistence() {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("LaunchpadCoreChecks-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            preconditionFailure("Could not create persistence test directory: \(error)")
+        }
+        defer { try? fileManager.removeItem(at: directory) }
+
+        let legacyGroup = ManualGroup(
+            id: "legacy-group",
+            name: "常用",
+            context: nil,
+            appPaths: ["/Applications/One.app", "/Applications/Two.app"]
+        )
+        let legacyOrders = ["root": ["/Applications/One.app"]]
+        let legacyHiddenPaths: Set<String> = ["/Applications/Hidden.app"]
+        do {
+            try JSONEncoder().encode([legacyGroup])
+                .write(to: directory.appendingPathComponent("app-groups.json"))
+            try JSONEncoder().encode(legacyOrders)
+                .write(to: directory.appendingPathComponent("app-order.json"))
+            try JSONEncoder().encode(legacyHiddenPaths)
+                .write(to: directory.appendingPathComponent("hidden-apps.json"))
+        } catch {
+            preconditionFailure("Could not create legacy settings fixtures: \(error)")
+        }
+
+        let store = LaunchpadStore(applicationSupportDirectory: directory, automaticallyRefresh: false)
+        precondition(store.groups == [legacyGroup])
+        precondition(store.appOrders == legacyOrders)
+        precondition(store.hiddenAppPaths == legacyHiddenPaths)
+        precondition(fileManager.fileExists(atPath: directory.appendingPathComponent("settings.json").path))
+
+        store.setAppHidden(InstalledApp(name: "New", path: "/Applications/New.app"), hidden: true)
+        let reloadedStore = LaunchpadStore(applicationSupportDirectory: directory, automaticallyRefresh: false)
+        precondition(reloadedStore.hiddenAppPaths.contains("/Applications/New.app"))
+
+        let blockedSupportPath = directory.appendingPathComponent("not-a-directory")
+        do {
+            try Data("file".utf8).write(to: blockedSupportPath)
+        } catch {
+            preconditionFailure("Could not create failed-save fixture: \(error)")
+        }
+        let failedSaveStore = LaunchpadStore(
+            applicationSupportDirectory: blockedSupportPath,
+            automaticallyRefresh: false
+        )
+        failedSaveStore.saveOrder(["/Applications/One.app"], context: nil)
+        precondition(failedSaveStore.appOrders.isEmpty)
+        precondition(failedSaveStore.errorMessage != nil)
+
+        let corruptDirectory = directory.appendingPathComponent("corrupt", isDirectory: true)
+        do {
+            try fileManager.createDirectory(at: corruptDirectory, withIntermediateDirectories: true)
+        } catch {
+            preconditionFailure("Could not create corrupt-settings fixture directory: \(error)")
+        }
+        let corruptOrderURL = corruptDirectory.appendingPathComponent("app-order.json")
+        let corruptData = Data("{invalid".utf8)
+        do {
+            try corruptData.write(to: corruptOrderURL)
+        } catch {
+            preconditionFailure("Could not create corrupt-settings fixture: \(error)")
+        }
+        let corruptStore = LaunchpadStore(
+            applicationSupportDirectory: corruptDirectory,
+            automaticallyRefresh: false
+        )
+        precondition(corruptStore.errorMessage != nil)
+        corruptStore.saveOrder(["/Applications/One.app"], context: nil)
+        precondition(corruptStore.appOrders.isEmpty)
+        do {
+            let preservedData = try Data(contentsOf: corruptOrderURL)
+            precondition(preservedData == corruptData)
+        } catch {
+            preconditionFailure("Could not verify preserved legacy settings: \(error)")
+        }
     }
 
     private static func checkNestedManualGroups() {

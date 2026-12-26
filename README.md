@@ -42,7 +42,7 @@ swift run LaunchpadCoreChecks
 swift run LaunchpadApp
 ```
 
-`LaunchpadCoreChecks` is an executable check suite that uses assertions to verify core logic, including app grouping, search, folder management, ordering, and persistence.
+`LaunchpadCoreChecks` is an executable assertion suite for app grouping, search, folder management, ordering, and persistence migration and failure handling.
 
 ## Build a macOS App Bundle
 
@@ -86,9 +86,9 @@ Launchpad stores data in:
 ~/Library/Application Support/launchpadapp/
 ```
 
-- `app-order.json`: App ordering on the root page and in automatic folders.
-- `app-groups.json`: Manual group names, parent directories, and app paths.
+- `settings.json`: Versioned app ordering, manual groups, and hidden app paths, written atomically.
 - `apps-cache.json`: Cached list of installed apps for faster startup.
-- `hidden-apps.json`: Paths of apps hidden from the launcher.
+
+Existing `app-order.json`, `app-groups.json`, and `hidden-apps.json` files are migrated to `settings.json` on first launch.
 
 Launchpad scans installed apps but does not move or modify them.
