@@ -9,14 +9,14 @@ Launchpad is a native macOS app launcher built with SwiftUI and AppKit. It displ
 - Searches app names and paths. Press Return on the root page to launch the first matching app.
 - Hide individual apps from their context menu and restore them from the hidden apps page.
 - Drag icons to reorder apps or drop them onto other apps and folders to create or expand groups.
-- Open folders to browse their apps. Rename manual groups or remove apps from them by dragging apps out.
+- Open folders to browse their apps. Rename manual groups or remove apps from them through the app context menu.
 - Saves app ordering and manual groups automatically so they are restored on the next launch.
 
 ## Usage
 
 When Launchpad starts, the search field receives focus automatically. Click an app icon to launch it or a folder to open it. Press `Esc` or click the background to go back; on the root page, this closes the panel.
 
-Drag icons to reorder them. Drop an app onto another app or folder to create or expand a manual group. Double-click a manual group name to edit it, or use the context menu and choose **Rename Folder**. To remove an app from a group, drag it to the **Remove from Folder** area.
+Drag icons to reorder them. Drop an app onto another app or folder to create or expand a manual group. Double-click a manual group name to edit it, or use the context menu and choose **Rename Folder**. To remove an app from a group, right-click it and choose **Remove from Group**.
 
 Search filters the current page by app name or path. On the root page, press Return to launch the first matching app.
 Click the refresh icon beside the search field to rescan installed apps.

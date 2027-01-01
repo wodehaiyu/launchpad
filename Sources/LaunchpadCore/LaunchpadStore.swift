@@ -8,6 +8,15 @@ private func isLaunchpadBundle(_ bundle: Bundle?) -> Bool {
     bundle?.bundleIdentifier == launchpadBundleIdentifier
 }
 
+private func indexAppsByPath(_ apps: [InstalledApp]) -> [String: InstalledApp] {
+    var indexed: [String: InstalledApp] = [:]
+    indexed.reserveCapacity(apps.count)
+    for app in apps where indexed[app.path] == nil {
+        indexed[app.path] = app
+    }
+    return indexed
+}
+
 public struct InstalledApp: Identifiable, Codable, Hashable, Sendable {
     public let name: String
     public let path: String
@@ -168,11 +177,10 @@ public enum LaunchpadLogic {
         context: String?
     ) -> [AppEntry] {
         var result = entries
+        let appsByPath = indexAppsByPath(apps)
 
         for group in groups where group.context == context {
-            let children = group.appPaths.compactMap { path in
-                apps.first { $0.path == path }
-            }
+            let children = group.appPaths.compactMap { appsByPath[$0] }
             guard children.count > 1 else { continue }
 
             let memberPaths = Set(children.map(\.path))
@@ -304,6 +312,7 @@ public enum LaunchpadLogic {
         guard incomingPaths.count >= 2 else { return nil }
 
         let incomingMembers = Set(incomingPaths)
+        let appsByPath = indexAppsByPath(apps)
         let overlappingGroups = groups.filter { group in
             group.context == context && !Set(group.appPaths).isDisjoint(with: incomingMembers)
         }
@@ -314,9 +323,9 @@ public enum LaunchpadLogic {
             ?? overlappingGroups.first
         let groupedPaths = groupedApps(
             overlappingGroups.flatMap { group in
-                group.appPaths.compactMap { path in apps.first { $0.path == path } }
+                group.appPaths.compactMap { appsByPath[$0] }
             },
-            incomingPaths.compactMap { path in apps.first { $0.path == path } },
+            incomingPaths.compactMap { appsByPath[$0] },
             orderedBy: apps
         ).map(\.path)
 
@@ -437,8 +446,10 @@ public final class LaunchpadStore: ObservableObject {
     private let hiddenAppsURL: URL
     private let iconCache: NSCache<NSString, NSImage>
     private var iconTasks: [String: Task<NSImage, Never>] = [:]
+    private var appsByPath: [String: InstalledApp] = [:]
     private var scanTask: Task<Void, Never>?
     private var settingsLoadFailed = false
+    private var didFinishApplicationScan = false
 
     public convenience init() {
         self.init(applicationSupportDirectory: nil, automaticallyRefresh: true)
@@ -456,8 +467,7 @@ public final class LaunchpadStore: ObservableObject {
         iconCache = NSCache<NSString, NSImage>()
         iconCache.countLimit = 256
         loadSettings()
-        apps = (try? JSONDecoder().decode([InstalledApp].self, from: Data(contentsOf: appsCacheURL))) ?? []
-        apps.removeAll { isLaunchpadBundle(Bundle(url: URL(fileURLWithPath: $0.path))) }
+        loadAppCache()
         if automaticallyRefresh {
             refreshApplications()
         }
@@ -477,11 +487,12 @@ public final class LaunchpadStore: ObservableObject {
                     try Self.scanApplications()
                 }.value
                 guard !Task.isCancelled else { return }
-                self.iconCache.removeAllObjects()
+                self.didFinishApplicationScan = true
                 self.isScanning = false
                 guard scanned != self.apps else { return }
-                self.apps = scanned
-                self.persistAppCache()
+                self.iconCache.removeAllObjects()
+                self.setApps(scanned)
+                self.persistAppCache(scanned)
             } catch {
                 self.isScanning = false
                 self.errorMessage = "无法扫描应用程序：\(error.localizedDescription)"
@@ -494,7 +505,10 @@ public final class LaunchpadStore: ObservableObject {
         let scopedApps: [InstalledApp]
         if let manualGroupID,
            let group = groups.first(where: { $0.id == manualGroupID }) {
-            scopedApps = group.appPaths.compactMap { path in visibleApps.first { $0.path == path } }
+            scopedApps = group.appPaths.compactMap { path in
+                guard !hiddenAppPaths.contains(path) else { return nil }
+                return appsByPath[path]
+            }
         } else if let context {
             scopedApps = visibleApps.filter { LaunchpadLogic.parentDirectory(for: $0.path) == context }
         } else {
@@ -550,7 +564,7 @@ public final class LaunchpadStore: ObservableObject {
            let group = groups.first(where: { $0.id == groupID }) {
             return group.appPaths.compactMap { path in
                 guard !hiddenAppPaths.contains(path) else { return nil }
-                return apps.first { $0.path == path }
+                return appsByPath[path]
             }
         }
         return LaunchpadLogic.visibleApps(from: entry.children, hiddenPaths: hiddenAppPaths)
@@ -591,14 +605,51 @@ public final class LaunchpadStore: ObservableObject {
         return icon
     }
 
-    private func persistAppCache() {
-        do {
-            try fileManager.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(apps)
-            try data.write(to: appsCacheURL, options: .atomic)
-        } catch {
-            errorMessage = "保存应用缓存失败：\(error.localizedDescription)"
+    private func loadAppCache() {
+        let cacheURL = appsCacheURL
+        Task { [weak self] in
+            let cachedApps = await Task.detached(priority: .utility) {
+                Self.loadAppCache(from: cacheURL)
+            }.value
+            guard let self, !self.didFinishApplicationScan, let cachedApps else { return }
+            self.setApps(cachedApps)
         }
+    }
+
+    private func persistAppCache(_ apps: [InstalledApp]) {
+        let cacheURL = appsCacheURL
+        Task { [weak self] in
+            do {
+                try await Task.detached(priority: .utility) {
+                    try Self.persistAppCache(apps, to: cacheURL)
+                }.value
+            } catch {
+                self?.errorMessage = "保存应用缓存失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func setApps(_ updatedApps: [InstalledApp]) {
+        appsByPath = indexAppsByPath(updatedApps)
+        apps = updatedApps
+    }
+
+    nonisolated private static func loadAppCache(from url: URL) -> [InstalledApp]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let apps = try? JSONDecoder().decode([InstalledApp].self, from: data) else { return nil }
+        return apps.filter {
+            !isLaunchpadBundle(Bundle(url: URL(fileURLWithPath: $0.path)))
+        }
+    }
+
+    nonisolated private static func persistAppCache(_ apps: [InstalledApp], to url: URL) throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let data = try JSONEncoder().encode(apps)
+        try data.write(to: url, options: .atomic)
     }
 
     public func saveOrder(_ paths: [String], context: String?) {
@@ -635,10 +686,12 @@ public final class LaunchpadStore: ObservableObject {
         updateGroup(id) { $0.name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)).nilIfEmpty ?? "文件夹" }
     }
 
-    public func removeFromGroup(_ appPath: String, groupID: String) {
+    @discardableResult
+    public func removeFromGroup(_ appPath: String, groupID: String) -> Bool {
         var updatedGroups = groups
         var updatedOrders = appOrders
-        guard let groupIndex = updatedGroups.firstIndex(where: { $0.id == groupID }) else { return }
+        guard let groupIndex = updatedGroups.firstIndex(where: { $0.id == groupID }),
+              updatedGroups[groupIndex].appPaths.contains(appPath) else { return false }
         let context = updatedGroups[groupIndex].context
         updatedGroups[groupIndex].appPaths.removeAll { $0 == appPath }
         if updatedGroups[groupIndex].appPaths.count < 2 {
@@ -654,9 +707,10 @@ public final class LaunchpadStore: ObservableObject {
             groups: updatedGroups,
             appOrders: updatedOrders,
             hiddenAppPaths: hiddenAppPaths
-        ) else { return }
+        ) else { return false }
         groups = updatedGroups
         appOrders = updatedOrders
+        return true
     }
 
     public func reorder(

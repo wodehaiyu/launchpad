@@ -105,7 +105,6 @@ private struct LaunchpadView: View {
     @State private var currentManualGroupID: String?
     @State private var isShowingHiddenApps = false
     @State private var tileFrames: [String: CGRect] = [:]
-    @State private var isGroupExitTargeted = false
     @State private var folderTitle = ""
     @State private var groupToRename: ManualGroup?
     @State private var renameText = ""
@@ -113,6 +112,7 @@ private struct LaunchpadView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("launchpad.appearanceMode") private var appearanceMode = "system"
     @AppStorage("launchpad.panelBackgroundOpacity") private var panelBackgroundOpacity = 1.0
+    @AppStorage("launchpad.panelBackgroundAutomatic") private var panelBackgroundAutomatic = true
     @State private var isShowingPanelOpacity = false
 
     private let gridColumnSpacing: CGFloat = 24
@@ -153,12 +153,17 @@ private struct LaunchpadView: View {
         displayedColorScheme == .dark ? .black : .white
     }
 
+    @ViewBuilder
     private func panelBackground<S: Shape>(in shape: S) -> some View {
-        shape
-            .fill(.ultraThinMaterial.opacity(0.5 * panelBackgroundOpacity))
-            .overlay {
-                shape.fill(surfaceColor.opacity(panelBackgroundOpacity))
-            }
+        if panelBackgroundAutomatic {
+            shape.fill(.ultraThinMaterial.opacity(panelBackgroundOpacity))
+        } else {
+            shape
+                .fill(.ultraThinMaterial.opacity(0.5 * panelBackgroundOpacity))
+                .overlay {
+                    shape.fill(surfaceColor.opacity(panelBackgroundOpacity))
+                }
+        }
     }
 
     private var searchField: some View {
@@ -264,19 +269,28 @@ private struct LaunchpadView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("调整面板透明度")
-        .accessibilityLabel("调整面板透明度")
+        .help("调整面板背景")
+        .accessibilityLabel("调整面板背景")
         .popover(isPresented: $isShowingPanelOpacity) {
             VStack(alignment: .leading, spacing: 10) {
+                Toggle("自动适配背景", isOn: $panelBackgroundAutomatic)
+                    .accessibilityLabel("自动适配背景")
+
+                if panelBackgroundAutomatic {
+                    Text("使用 macOS 材质适配背后内容。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 HStack {
-                    Text("面板不透明度")
+                    Text(panelBackgroundAutomatic ? "材质强度" : "面板不透明度")
                     Spacer()
                     Text("\(Int(panelBackgroundOpacity * 100))%")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 Slider(value: $panelBackgroundOpacity, in: 0...1)
-                    .accessibilityLabel("面板不透明度")
+                    .accessibilityLabel(panelBackgroundAutomatic ? "材质强度" : "面板不透明度")
             }
             .padding(16)
             .frame(width: 230)
@@ -378,6 +392,11 @@ private struct LaunchpadView: View {
                                     onRename: { group in
                                         groupToRename = group
                                         renameText = group.name
+                                    },
+                                    onRemoveFromGroup: currentManualGroupID.map { groupID in
+                                        {
+                                            removeAppFromGroup(entry.path, groupID: groupID)
+                                        }
                                     }
                                 )
                             }
@@ -437,13 +456,6 @@ private struct LaunchpadView: View {
                 VStack(spacing: 18) {
                     topBar
                     glassPanel
-                        .overlay(alignment: .trailing) {
-                            if currentManualGroupID != nil, store.draggedPath != nil {
-                                groupExitDropTarget
-                                    .padding(.trailing, 36)
-                                    .transition(.opacity)
-                            }
-                        }
                 }
                 .padding(.horizontal, min(max(screen.size.width * 0.055, 24), 88))
                 .padding(.top, max(screen.size.height * 0.055, 32))
@@ -533,40 +545,15 @@ private struct LaunchpadView: View {
         }
     }
 
-    private func removeDraggedAppFromCurrentGroup(_ providers: [NSItemProvider]) -> Bool {
-        guard let groupID = currentManualGroupID,
-              !providers.isEmpty,
-              let draggedPath = store.draggedPath else { return false }
-        store.removeFromGroup(draggedPath, groupID: groupID)
-        store.draggedPath = nil
+    private func removeAppFromGroup(_ appPath: String, groupID: String) {
+        let removed = store.removeFromGroup(appPath, groupID: groupID)
+        guard removed else {
+            if store.errorMessage == nil {
+                store.errorMessage = "该应用不属于当前分组，无法移出。"
+            }
+            return
+        }
         showRoot()
-        return true
-    }
-
-    private var groupExitDropTarget: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "arrow.right.to.line")
-                .font(.system(size: 25, weight: .medium))
-            Text("移出分组")
-                .font(.system(size: 13, weight: .medium))
-        }
-        .foregroundStyle(.primary.opacity(isGroupExitTargeted ? 1 : 0.82))
-        .frame(width: 132, height: 150)
-        .background(
-            RoundedRectangle(cornerRadius: 18)
-                .fill(Color.primary.opacity(isGroupExitTargeted ? 0.12 : 0.055))
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(
-                    Color.primary.opacity(isGroupExitTargeted ? 0.72 : 0.32),
-                    style: StrokeStyle(lineWidth: isGroupExitTargeted ? 2 : 1.5, dash: [7, 5])
-                )
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 18))
-        .onDrop(of: [UTType.plainText], isTargeted: $isGroupExitTargeted) { providers in
-            removeDraggedAppFromCurrentGroup(providers)
-        }
     }
 
     private func handleBackgroundTap() {
@@ -602,7 +589,9 @@ private struct LaunchpadView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider], at location: CGPoint) -> Bool {
-        guard !isShowingHiddenApps, searchText.isEmpty, let provider = providers.first else { return false }
+        guard !isShowingHiddenApps,
+              searchText.isEmpty,
+              let provider = providers.first else { return false }
         provider.loadObject(ofClass: NSString.self) { object, error in
             DispatchQueue.main.async {
                 defer { store.draggedPath = nil }
@@ -700,7 +689,7 @@ private struct TileFramePreferenceKey: PreferenceKey {
 }
 
 private struct AppIconView: View {
-    @ObservedObject var store: LaunchpadStore
+    let store: LaunchpadStore
     let path: String
     let size: CGFloat
     @State private var icon: NSImage?
@@ -734,6 +723,7 @@ private struct AppTile: View {
     let onOpen: () -> Void
     let onGroupDrop: ([NSItemProvider]) -> Bool
     let onRename: (ManualGroup) -> Void
+    let onRemoveFromGroup: (() -> Void)?
     @State private var isEditingGroupName = false
     @State private var groupName = ""
     @FocusState private var groupNameFocused: Bool
@@ -837,6 +827,9 @@ private struct AppTile: View {
             if let groupID = entry.manualGroupID,
                let group = store.groups.first(where: { $0.id == groupID }) {
                 Button("重命名分组") { onRename(group) }
+            }
+            if let onRemoveFromGroup {
+                Button("移出分组", action: onRemoveFromGroup)
             }
         }
         .onDrag {

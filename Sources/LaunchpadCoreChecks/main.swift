@@ -28,8 +28,80 @@ enum LaunchpadLogicChecks {
         checkSearchAndOrder()
         checkHiddenApps()
         checkSettingsPersistence()
+        await checkApplicationCacheLoading()
+        checkRemovingAppsFromGroups()
         await checkSafariDiscovery()
         print("All native logic checks passed.")
+    }
+
+    @MainActor
+    private static func checkRemovingAppsFromGroups() {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("LaunchpadGroupRemovalCheck-\(UUID().uuidString)", isDirectory: true)
+        let group = ManualGroup(
+            id: "remove-check",
+            name: "Removal Check",
+            context: nil,
+            appPaths: [
+                "/Applications/First.app",
+                "/Applications/Second.app",
+                "/Applications/Third.app"
+            ]
+        )
+        let groupPath = "manual-folder:\(group.id)"
+        let order = ["root": ["/Applications/Before.app", groupPath, "/Applications/After.app"]]
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode([group])
+                .write(to: directory.appendingPathComponent("app-groups.json"))
+            try JSONEncoder().encode(order)
+                .write(to: directory.appendingPathComponent("app-order.json"))
+        } catch {
+            preconditionFailure("Could not create group-removal fixture: \(error)")
+        }
+        defer { try? fileManager.removeItem(at: directory) }
+
+        let store = LaunchpadStore(applicationSupportDirectory: directory, automaticallyRefresh: false)
+        precondition(store.removeFromGroup("/Applications/Second.app", groupID: group.id))
+        precondition(store.groups.first?.appPaths == [
+            "/Applications/First.app",
+            "/Applications/Third.app"
+        ])
+        precondition(store.appOrders["root"] == order["root"])
+
+        precondition(store.removeFromGroup("/Applications/First.app", groupID: group.id))
+        precondition(store.groups.isEmpty)
+        precondition(store.appOrders["root"] == [
+            "/Applications/Before.app",
+            "/Applications/Third.app",
+            "/Applications/After.app"
+        ])
+        precondition(!store.removeFromGroup("/Applications/Missing.app", groupID: group.id))
+    }
+
+    @MainActor
+    private static func checkApplicationCacheLoading() async {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("LaunchpadAppCacheCheck-\(UUID().uuidString)", isDirectory: true)
+        let cachedApps = [
+            InstalledApp(name: "Cached App", path: "/Applications/Cached App.app")
+        ]
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(cachedApps)
+                .write(to: directory.appendingPathComponent("apps-cache.json"))
+        } catch {
+            preconditionFailure("Could not create app-cache fixture: \(error)")
+        }
+        defer { try? fileManager.removeItem(at: directory) }
+
+        let store = LaunchpadStore(applicationSupportDirectory: directory, automaticallyRefresh: false)
+        for _ in 0..<100 where store.apps.isEmpty {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(store.apps == cachedApps, "The app cache must load without blocking initialization.")
     }
 
     @MainActor
