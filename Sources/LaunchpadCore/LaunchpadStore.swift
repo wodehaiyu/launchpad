@@ -436,6 +436,7 @@ public final class LaunchpadStore: ObservableObject {
     private let appsCacheURL: URL
     private let hiddenAppsURL: URL
     private let iconCache: NSCache<NSString, NSImage>
+    private var iconTasks: [String: Task<NSImage, Never>] = [:]
     private var scanTask: Task<Void, Never>?
     private var settingsLoadFailed = false
 
@@ -568,14 +569,25 @@ public final class LaunchpadStore: ObservableObject {
         }
     }
 
-    public func icon(for path: String) -> NSImage {
+    public func icon(for path: String) async -> NSImage {
         let key = path as NSString
         if let cachedIcon = iconCache.object(forKey: key) {
             return cachedIcon
         }
 
-        let icon = NSWorkspace.shared.icon(forFile: path)
+        let task: Task<NSImage, Never>
+        if let existingTask = iconTasks[path] {
+            task = existingTask
+        } else {
+            task = Task.detached(priority: .utility) {
+                NSWorkspace.shared.icon(forFile: path)
+            }
+            iconTasks[path] = task
+        }
+
+        let icon = await task.value
         iconCache.setObject(icon, forKey: key)
+        iconTasks[path] = nil
         return icon
     }
 

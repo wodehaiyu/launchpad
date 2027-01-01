@@ -112,6 +112,8 @@ private struct LaunchpadView: View {
     @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("launchpad.appearanceMode") private var appearanceMode = "system"
+    @AppStorage("launchpad.panelBackgroundOpacity") private var panelBackgroundOpacity = 1.0
+    @State private var isShowingPanelOpacity = false
 
     private let gridColumnSpacing: CGFloat = 24
     private let gridRowSpacing: CGFloat = 20
@@ -151,6 +153,14 @@ private struct LaunchpadView: View {
         displayedColorScheme == .dark ? .black : .white
     }
 
+    private func panelBackground<S: Shape>(in shape: S) -> some View {
+        shape
+            .fill(.ultraThinMaterial.opacity(0.5 * panelBackgroundOpacity))
+            .overlay {
+                shape.fill(surfaceColor.opacity(panelBackgroundOpacity))
+            }
+    }
+
     private var searchField: some View {
         HStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -182,13 +192,16 @@ private struct LaunchpadView: View {
 
             HStack(spacing: 2) {
                 appearanceToggleButton
+                panelOpacityButton
                 refreshButton
                 hiddenAppsButton
             }
             .padding(.trailing, 12)
         }
         .frame(width: 660, height: 54)
-        .background(surfaceColor.opacity(0.8), in: Capsule())
+        .background {
+            panelBackground(in: Capsule())
+        }
         .overlay {
             Capsule()
                 .strokeBorder(
@@ -241,6 +254,35 @@ private struct LaunchpadView: View {
         .accessibilityLabel(store.isScanning ? "正在刷新应用" : "刷新应用")
     }
 
+    private var panelOpacityButton: some View {
+        Button {
+            isShowingPanelOpacity.toggle()
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("调整面板透明度")
+        .accessibilityLabel("调整面板透明度")
+        .popover(isPresented: $isShowingPanelOpacity) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("面板不透明度")
+                    Spacer()
+                    Text("\(Int(panelBackgroundOpacity * 100))%")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $panelBackgroundOpacity, in: 0...1)
+                    .accessibilityLabel("面板不透明度")
+            }
+            .padding(16)
+            .frame(width: 230)
+        }
+    }
+
     @ViewBuilder
     private var hiddenAppsButton: some View {
         if isShowingHiddenApps || (currentFolderPath == nil && currentManualGroupID == nil) {
@@ -273,7 +315,9 @@ private struct LaunchpadView: View {
                             .frame(width: 46, height: 46)
                     }
                     .buttonStyle(.plain)
-                    .background(surfaceColor.opacity(0.8), in: Circle())
+                    .background {
+                        panelBackground(in: Circle())
+                    }
                     .help("返回 Launchpad")
                     .accessibilityLabel("返回 Launchpad")
                 }
@@ -364,12 +408,7 @@ private struct LaunchpadView: View {
         .padding(.bottom, 12)
         .frame(maxWidth: 1440, maxHeight: sixRowPanelHeight)
         .background {
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
-                .fill(.ultraThinMaterial.opacity(0.5))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .fill(surfaceColor.opacity(0.7))
-                }
+            panelBackground(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
         }
         .overlay {
             RoundedRectangle(cornerRadius: 34, style: .continuous)
@@ -660,6 +699,34 @@ private struct TileFramePreferenceKey: PreferenceKey {
     }
 }
 
+private struct AppIconView: View {
+    @ObservedObject var store: LaunchpadStore
+    let path: String
+    let size: CGFloat
+    @State private var icon: NSImage?
+
+    var body: some View {
+        Group {
+            if let icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Image(systemName: "app.fill")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .foregroundStyle(.secondary.opacity(0.35))
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: path) {
+            let loadedIcon = await store.icon(for: path)
+            guard !Task.isCancelled else { return }
+            icon = loadedIcon
+        }
+    }
+}
+
 private struct AppTile: View {
     let entry: AppEntry
     @ObservedObject var store: LaunchpadStore
@@ -694,19 +761,13 @@ private struct AppTile: View {
                             .frame(width: 75, height: 75)
                         LazyVGrid(columns: [GridItem(.fixed(23)), GridItem(.fixed(23))], spacing: 5) {
                             ForEach(Array(store.children(of: entry).prefix(4))) { app in
-                                Image(nsImage: store.icon(for: app.path))
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 23, height: 23)
+                                AppIconView(store: store, path: app.path, size: 23)
                                     .clipShape(RoundedRectangle(cornerRadius: 5))
                             }
                         }
                         .frame(width: 52, height: 52)
                     } else if let app = entry.app {
-                        Image(nsImage: store.icon(for: app.path))
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 86, height: 86)
+                        AppIconView(store: store, path: app.path, size: 86)
                     }
                 }
                 .frame(width: 96, height: 96)
