@@ -241,7 +241,7 @@ private struct LaunchpadView: View {
     private var refreshButton: some View {
         Button(action: store.refreshApplications) {
             Group {
-                if store.isScanning {
+                if store.isManualRefreshInProgress {
                     ProgressView()
                         .controlSize(.small)
                         .tint(.primary)
@@ -255,8 +255,15 @@ private struct LaunchpadView: View {
         }
         .buttonStyle(.plain)
         .disabled(store.isScanning)
-        .help(store.isScanning ? "正在刷新应用..." : "刷新应用")
-        .accessibilityLabel(store.isScanning ? "正在刷新应用" : "刷新应用")
+        .help(refreshButtonHelp)
+        .accessibilityLabel(refreshButtonHelp)
+    }
+
+    private var refreshButtonHelp: String {
+        if store.isManualRefreshInProgress {
+            return "正在刷新应用..."
+        }
+        return store.isScanning ? "正在后台检查应用..." : "刷新应用"
     }
 
     private var panelOpacityButton: some View {
@@ -346,10 +353,7 @@ private struct LaunchpadView: View {
     private var emptyState: some View {
         VStack(spacing: 14) {
             if store.isScanning && store.apps.isEmpty {
-                ProgressView()
-                    .controlSize(.large)
-                Text("正在扫描应用…")
-                    .foregroundStyle(.secondary)
+                EmptyView()
             } else {
                 Image(systemName: isShowingHiddenApps ? "eye.slash" : "magnifyingglass")
                     .font(.system(size: 24, weight: .regular))

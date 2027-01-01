@@ -430,6 +430,7 @@ private enum SettingsPersistenceError: LocalizedError {
 public final class LaunchpadStore: ObservableObject {
     @Published public private(set) var apps: [InstalledApp] = []
     @Published public private(set) var isScanning = true
+    @Published public private(set) var isManualRefreshInProgress = false
     @Published public private(set) var groups: [ManualGroup] = []
     @Published public private(set) var appOrders: [String: [String]] = [:]
     @Published public private(set) var hiddenAppPaths: Set<String> = []
@@ -449,7 +450,6 @@ public final class LaunchpadStore: ObservableObject {
     private var appsByPath: [String: InstalledApp] = [:]
     private var scanTask: Task<Void, Never>?
     private var settingsLoadFailed = false
-    private var didFinishApplicationScan = false
 
     public convenience init() {
         self.init(applicationSupportDirectory: nil, automaticallyRefresh: true)
@@ -467,10 +467,7 @@ public final class LaunchpadStore: ObservableObject {
         iconCache = NSCache<NSString, NSImage>()
         iconCache.countLimit = 256
         loadSettings()
-        loadAppCache()
-        if automaticallyRefresh {
-            refreshApplications()
-        }
+        loadAppCache(thenRefresh: automaticallyRefresh)
     }
 
     deinit {
@@ -478,8 +475,13 @@ public final class LaunchpadStore: ObservableObject {
     }
 
     public func refreshApplications() {
+        refreshApplications(showProgress: true)
+    }
+
+    private func refreshApplications(showProgress: Bool) {
         scanTask?.cancel()
         isScanning = true
+        isManualRefreshInProgress = showProgress
         scanTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -487,14 +489,15 @@ public final class LaunchpadStore: ObservableObject {
                     try Self.scanApplications()
                 }.value
                 guard !Task.isCancelled else { return }
-                self.didFinishApplicationScan = true
                 self.isScanning = false
+                self.isManualRefreshInProgress = false
                 guard scanned != self.apps else { return }
                 self.iconCache.removeAllObjects()
                 self.setApps(scanned)
                 self.persistAppCache(scanned)
             } catch {
                 self.isScanning = false
+                self.isManualRefreshInProgress = false
                 self.errorMessage = "无法扫描应用程序：\(error.localizedDescription)"
             }
         }
@@ -605,14 +608,21 @@ public final class LaunchpadStore: ObservableObject {
         return icon
     }
 
-    private func loadAppCache() {
+    private func loadAppCache(thenRefresh shouldRefresh: Bool) {
         let cacheURL = appsCacheURL
         Task { [weak self] in
             let cachedApps = await Task.detached(priority: .utility) {
                 Self.loadAppCache(from: cacheURL)
             }.value
-            guard let self, !self.didFinishApplicationScan, let cachedApps else { return }
-            self.setApps(cachedApps)
+            guard let self else { return }
+            if let cachedApps {
+                self.setApps(cachedApps)
+            }
+            if shouldRefresh {
+                self.refreshApplications(showProgress: false)
+            } else {
+                self.isScanning = false
+            }
         }
     }
 

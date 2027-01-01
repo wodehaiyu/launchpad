@@ -102,6 +102,7 @@ enum LaunchpadLogicChecks {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         precondition(store.apps == cachedApps, "The app cache must load without blocking initialization.")
+        precondition(!store.isScanning, "Scanning must remain disabled when automatic refresh is off.")
     }
 
     @MainActor
